@@ -36,6 +36,14 @@ SLOT_GUARD = (b'\t-- VoiceChat may be unavailable under Wine/CrossOver.\n'
 SLOT_BODY = b'\tif ((DCS.isMultiplayer() == true) and (DCS.isTrackPlaying() ~= true)) then'
 D3DM_ORIGINAL_SHA256 = 'e66f5b1c8a2f22b909ddeddbd3e12049a58962035aeb544b32e5314509c54ae3'
 D3DM_PATCHED_SHA256 = '389ffe5eb81341092ce3004eb4b86bfbfe3b7cf3dfb143b212223e7e8e968697'
+D3DM_TARGETS = {
+    # DCS 2.9.30.28738
+    'e66f5b1c8a2f22b909ddeddbd3e12049a58962035aeb544b32e5314509c54ae3':
+        '389ffe5eb81341092ce3004eb4b86bfbfe3b7cf3dfb143b212223e7e8e968697',
+    # DCS 2.9.31.29434
+    'd19d5125939b1d81ffabb042b4d08af93fc70525fe5aa10a7c7252dee6884976':
+        '495ded88e4cfc2b18cdde7c9630a6e26910c6b55a1c02a95bb94343da95e33d1',
+}
 D3DM_OFFSET = 0x1A83F
 D3DM_ORIGINAL_BYTES = bytes.fromhex('488b8c24980000004885c97462')
 D3DM_PATCHED_BYTES = bytes.fromhex('85c0786b488b8c249800000090')
@@ -173,19 +181,21 @@ def patch_multiplayer(data):
 def patch_d3dmetal(data):
     """Guard QueryInterface's HRESULT in the exact supported DCS renderer only."""
     digest = hashlib.sha256(data).hexdigest()
-    if digest == D3DM_PATCHED_SHA256:
+    known_patched = set(D3DM_TARGETS.values()) | {D3DM_PATCHED_SHA256}
+    if digest in known_patched:
         if data[D3DM_OFFSET:D3DM_OFFSET + len(D3DM_PATCHED_BYTES)] != D3DM_PATCHED_BYTES:
             raise SetupError('D3DMetal patch bytes do not match their checksum record.')
         return data
-    if digest != D3DM_ORIGINAL_SHA256:
+    if digest not in D3DM_TARGETS and digest != D3DM_ORIGINAL_SHA256:
         raise SetupError('Unsupported dx11backend.dll for the D3DMetal patch. Nothing was patched. '
-                         'Only the verified DCS 2.9.30.28738 renderer is supported; '
+                         'Only verified DCS renderers (2.9.30.28738 / 2.9.31.29434) are supported; '
                          'do not copy an older DLL over an update. Use --graphics dxmt to skip this patch.')
     if data[D3DM_OFFSET:D3DM_OFFSET + len(D3DM_ORIGINAL_BYTES)] != D3DM_ORIGINAL_BYTES:
         raise SetupError('D3DMetal patch location does not match; nothing was patched.')
+    expected_patched_sha256 = D3DM_TARGETS.get(digest, D3DM_PATCHED_SHA256)
     patched = (data[:D3DM_OFFSET] + D3DM_PATCHED_BYTES
                + data[D3DM_OFFSET + len(D3DM_ORIGINAL_BYTES):])
-    if hashlib.sha256(patched).hexdigest() != D3DM_PATCHED_SHA256:
+    if hashlib.sha256(patched).hexdigest() != expected_patched_sha256:
         raise SetupError('D3DMetal patched renderer checksum does not match; nothing was patched.')
     return patched
 
@@ -616,12 +626,15 @@ class Setup:
             raise SetupError('Refusing a linked dx11backend.dll.')
         if renderer.is_file():
             current = renderer.read_bytes()
-            if hashlib.sha256(current).hexdigest() == D3DM_PATCHED_SHA256:
+            current_digest = hashlib.sha256(current).hexdigest()
+            known_patched = set(D3DM_TARGETS.values()) | {D3DM_PATCHED_SHA256}
+            if current_digest in known_patched:
                 found, saved = self.backup_original(renderer, current)
                 legacy = renderer.with_name(renderer.name + D3DM_BACKUP_SUFFIX)
                 if not found and legacy.is_file() and not legacy.is_symlink():
                     found, saved = True, legacy.read_bytes()
-                if not found or saved is None or hashlib.sha256(saved).hexdigest() != D3DM_ORIGINAL_SHA256:
+                expected_orig = {v: k for k, v in D3DM_TARGETS.items()}.get(current_digest, D3DM_ORIGINAL_SHA256)
+                if not found or saved is None or hashlib.sha256(saved).hexdigest() != expected_orig:
                     raise SetupError('No matching original D3DMetal renderer backup; nothing changed.')
                 plan.append((renderer, saved))
                 config = self.bottle / 'cxbottle.conf'
@@ -1004,7 +1017,7 @@ def main(argv=None):
                 if renderer.is_symlink():
                     raise SetupError('Refusing a linked dx11backend.dll.')
                 patch_d3dmetal(renderer.read_bytes())
-                print('Renderer checksum matches the supported DCS 2.9.30.28738 original/patch.')
+                print('Renderer checksum matches the supported DCS original/patch (2.9.30.28738 / 2.9.31.29434).')
             except SetupError:
                 if (setup.bottle / 'cxbottle.conf').exists() and not args.install:
                     raise
